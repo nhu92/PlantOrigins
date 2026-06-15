@@ -1,0 +1,5 @@
+sample_id	read1	read2	population	role	locality	latitude	longitude
+REF_SAMPLE	data/REF_SAMPLE_R1.fastq.gz	data/REF_SAMPLE_R2.fastq.gz	POP_A	reference	Locality_A		
+SAMPLE_02	data/SAMPLE_02_R1.fastq.gz	data/SAMPLE_02_R2.fastq.gz	POP_A	reference	Locality_A		
+UNKNOWN_01	data/UNKNOWN_01_R1.fastq.gz	data/UNKNOWN_01_R2.fastq.gz	UNKNOWN	unknown	Unknown		
+

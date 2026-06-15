@@ -1,0 +1,23 @@
+name: plantorigins-workflow
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.11
+  - pip
+  - snakemake-minimal>=8
+  - hybpiper=2.3.4
+  - fastp
+  - bwa
+  - samtools>=1.18
+  - bcftools>=1.18
+  - plink2
+  - numpy
+  - pandas
+  - matplotlib
+  - scikit-learn
+  - pyyaml
+  - pytest
+  - pip:
+      - -e .
+

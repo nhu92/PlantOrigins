@@ -1,0 +1,277 @@
+from pathlib import Path
+
+import pandas as pd
+
+
+configfile: "config/config.yaml"
+
+SAMPLES = pd.read_csv(config["samples"], sep="\t", dtype=str).fillna("")
+SAMPLES = SAMPLES.set_index("sample_id", drop=False)
+SAMPLE_IDS = SAMPLES.index.tolist()
+REFERENCE_SAMPLE = config["reference_sample"]
+TARGET = config["targets"]
+TARGET_FLAG = "-t_aa" if config["target_type"] == "protein" else "-t_dna"
+THREADS = int(config.get("threads", 4))
+
+if REFERENCE_SAMPLE not in SAMPLE_IDS:
+    raise ValueError("reference_sample must occur in samples.tsv")
+
+
+rule all:
+    input:
+        "results/pca/pca.eigenvec",
+        "results/pca/pca.eigenval",
+        "results/pca/pca.png",
+        "results/provenance/assignments.tsv",
+        "results/provenance/leave_one_out.tsv",
+        "results/variants/filtered.snps.vcf.gz",
+
+
+rule validate_samples:
+    input:
+        config["samples"]
+    output:
+        touch("work/metadata.validated")
+    shell:
+        "plantorigins validate {input} && touch {output}"
+
+
+rule fastp:
+    input:
+        r1=lambda wc: SAMPLES.at[wc.sample, "read1"],
+        r2=lambda wc: SAMPLES.at[wc.sample, "read2"],
+        validated="work/metadata.validated",
+    output:
+        r1="work/trimmed/{sample}_R1.fastq.gz",
+        r2="work/trimmed/{sample}_R2.fastq.gz",
+        html="results/qc/fastp/{sample}.html",
+        json="results/qc/fastp/{sample}.json",
+    threads: THREADS
+    shell:
+        """
+        fastp --in1 {input.r1} --in2 {input.r2} \
+          --out1 {output.r1} --out2 {output.r2} \
+          --html {output.html} --json {output.json} \
+          --thread {threads}
+        """
+
+
+rule hybpiper:
+    input:
+        r1="work/trimmed/{sample}_R1.fastq.gz",
+        r2="work/trimmed/{sample}_R2.fastq.gz",
+        target=TARGET,
+    output:
+        touch("work/hybpiper/{sample}/.complete")
+    params:
+        prefix=lambda wc: str(Path("work/hybpiper") / wc.sample / wc.sample)
+    threads: THREADS
+    shell:
+        """
+        mkdir -p work/hybpiper/{wildcards.sample}
+        hybpiper assemble {TARGET_FLAG} {input.target} \
+          --readfiles {input.r1} {input.r2} \
+          --prefix {params.prefix} --cpu {threads}
+        touch {output}
+        """
+
+
+rule build_reference:
+    input:
+        done=f"work/hybpiper/{REFERENCE_SAMPLE}/.complete"
+    output:
+        fasta="results/reference/targets.fasta"
+    params:
+        sample_dir=f"work/hybpiper/{REFERENCE_SAMPLE}"
+    shell:
+        """
+        python workflow/scripts/build_hybpiper_reference.py \
+          --sample-dir {params.sample_dir} --output {output.fasta}
+        """
+
+
+rule reference_index:
+    input:
+        "results/reference/targets.fasta"
+    output:
+        fai="results/reference/targets.fasta.fai",
+        amb="results/reference/targets.fasta.amb",
+        ann="results/reference/targets.fasta.ann",
+        bwt="results/reference/targets.fasta.bwt",
+        pac="results/reference/targets.fasta.pac",
+        sa="results/reference/targets.fasta.sa",
+    shell:
+        """
+        samtools faidx {input}
+        bwa index {input}
+        """
+
+
+rule map_reads:
+    input:
+        r1="work/trimmed/{sample}_R1.fastq.gz",
+        r2="work/trimmed/{sample}_R2.fastq.gz",
+        reference="results/reference/targets.fasta",
+        index=rules.reference_index.output,
+    output:
+        bam="results/mapping/{sample}.bam",
+        bai="results/mapping/{sample}.bam.bai",
+    threads: THREADS
+    params:
+        rg=lambda wc: f"@RG\\tID:{wc.sample}\\tSM:{wc.sample}\\tPL:ILLUMINA"
+    shell:
+        """
+        bwa mem -t {threads} -R '{params.rg}' {input.reference} \
+          {input.r1} {input.r2} |
+          samtools sort -@ {threads} -o {output.bam}
+        samtools index -@ {threads} {output.bam}
+        """
+
+
+rule call_variants:
+    input:
+        reference="results/reference/targets.fasta",
+        fai="results/reference/targets.fasta.fai",
+        assemblies=expand(
+            "work/hybpiper/{sample}/.complete", sample=SAMPLE_IDS
+        ),
+        bams=expand("results/mapping/{sample}.bam", sample=SAMPLE_IDS),
+        indexes=expand("results/mapping/{sample}.bam.bai", sample=SAMPLE_IDS),
+    output:
+        "results/variants/raw.vcf.gz"
+    threads: THREADS
+    params:
+        min_mapq=int(config["variant_filter"]["min_mapq"]),
+        min_baseq=int(config["variant_filter"]["min_baseq"]),
+    shell:
+        """
+        bcftools mpileup --threads {threads} -Ou \
+          -f {input.reference} -q {params.min_mapq} -Q {params.min_baseq} \
+          -a FORMAT/DP,FORMAT/AD {input.bams} |
+          bcftools call --threads {threads} -mv -Oz -o {output}
+        bcftools index -t {output}
+        """
+
+
+rule filter_variants:
+    input:
+        vcf="results/variants/raw.vcf.gz",
+        reference="results/reference/targets.fasta",
+    output:
+        vcf="results/variants/filtered.snps.vcf.gz",
+        tbi="results/variants/filtered.snps.vcf.gz.tbi",
+    threads: THREADS
+    params:
+        qual=float(config["variant_filter"]["min_qual"]),
+        depth=int(config["variant_filter"]["min_site_depth"]),
+    shell:
+        """
+        bcftools norm -f {input.reference} -m -any -Ou {input.vcf} |
+          bcftools view -m2 -M2 -v snps -Ou |
+          bcftools filter -i 'QUAL>={params.qual} && INFO/DP>={params.depth}' \
+            -Oz -o {output.vcf}
+        bcftools index -t {output.vcf}
+        """
+
+
+rule plink_import:
+    input:
+        "results/variants/filtered.snps.vcf.gz"
+    output:
+        pgen="work/plink/cohort.pgen",
+        pvar="work/plink/cohort.pvar",
+        psam="work/plink/cohort.psam",
+    shell:
+        """
+        plink2 --vcf {input} --allow-extra-chr --double-id \
+          --set-all-var-ids '@:#:$r:$a' --make-pgen \
+          --out work/plink/cohort
+        """
+
+
+rule plink_qc:
+    input:
+        rules.plink_import.output
+    output:
+        pgen="work/plink/qc.pgen",
+        pvar="work/plink/qc.pvar",
+        psam="work/plink/qc.psam",
+    params:
+        maf=float(config["plink"]["maf"]),
+        geno=float(config["plink"]["max_variant_missing"]),
+        mind=float(config["plink"]["max_sample_missing"]),
+    shell:
+        """
+        plink2 --pfile work/plink/cohort --allow-extra-chr \
+          --maf {params.maf} --geno {params.geno} --mind {params.mind} \
+          --make-pgen --out work/plink/qc
+        """
+
+
+rule ld_prune:
+    input:
+        rules.plink_qc.output
+    output:
+        prune_in="work/plink/prune.prune.in",
+        prune_out="work/plink/prune.prune.out",
+    params:
+        window=int(config["plink"]["ld_window"]),
+        step=int(config["plink"]["ld_step"]),
+        r2=float(config["plink"]["ld_r2"]),
+    shell:
+        """
+        plink2 --pfile work/plink/qc --allow-extra-chr \
+          --indep-pairwise {params.window} {params.step} {params.r2} \
+          --out work/plink/prune
+        """
+
+
+rule pca:
+    input:
+        pgen=rules.plink_qc.output.pgen,
+        pvar=rules.plink_qc.output.pvar,
+        psam=rules.plink_qc.output.psam,
+        variants="work/plink/prune.prune.in",
+    output:
+        eigenvec="results/pca/pca.eigenvec",
+        eigenval="results/pca/pca.eigenval",
+    params:
+        pcs=int(config["plink"]["pca_components"])
+    shell:
+        """
+        plink2 --pfile work/plink/qc --allow-extra-chr \
+          --extract {input.variants} --pca {params.pcs} \
+          --out results/pca/pca
+        """
+
+
+rule plot_pca:
+    input:
+        eigenvec="results/pca/pca.eigenvec",
+        eigenval="results/pca/pca.eigenval",
+        samples=config["samples"],
+    output:
+        "results/pca/pca.png"
+    shell:
+        """
+        python workflow/scripts/plot_plink_pca.py \
+          --eigenvec {input.eigenvec} --eigenval {input.eigenval} \
+          --samples {input.samples} --output {output}
+        """
+
+
+rule assign_provenance:
+    input:
+        scores="results/pca/pca.eigenvec",
+        samples=config["samples"],
+    output:
+        assignments="results/provenance/assignments.tsv",
+        cross_validation="results/provenance/leave_one_out.tsv",
+    params:
+        pcs=min(5, int(config["plink"]["pca_components"]))
+    shell:
+        """
+        plantorigins assign --scores {input.scores} --samples {input.samples} \
+          --output {output.assignments} \
+          --cross-validation {output.cross_validation} --pcs {params.pcs}
+        """

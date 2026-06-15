@@ -1,0 +1,21 @@
+samples: config/samples.tsv
+targets: resources/mega353.fasta
+target_type: protein
+reference_sample: REF_SAMPLE
+threads: 4
+
+variant_filter:
+  min_mapq: 30
+  min_baseq: 20
+  min_qual: 30
+  min_site_depth: 20
+
+plink:
+  maf: 0.05
+  max_variant_missing: 0.20
+  max_sample_missing: 0.20
+  ld_window: 50
+  ld_step: 5
+  ld_r2: 0.20
+  pca_components: 10
+
