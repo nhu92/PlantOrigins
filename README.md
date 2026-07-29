@@ -3,7 +3,9 @@
 PlantOrigins is a demo and production-oriented workflow for recovering
 Angiosperms353 loci with HybPiper, jointly calling population SNPs from the
 original reads, visualizing population structure with PCA, and testing
-geographic provenance assignment.
+geographic provenance assignment. It also ranks the contribution of individual
+Angiosperms353 genes and SNPs to provenance discrimination using
+locality-held-out cross-validation.
 
 ## Scientific design
 
@@ -18,7 +20,9 @@ The workflow is:
 ```text
 FASTQ -> fastp -> HybPiper -> common supercontig reference
       -> BWA/SAMtools -> joint bcftools call -> SNP QC
-      -> PLINK missingness/MAF QC -> LD pruning -> PCA
+      -> PLINK missingness/MAF QC -> LD pruning
+      -> gene/SNP contribution ranking -> candidate diagnostic panel
+      -> PCA and provenance baseline
 ```
 
 PCA is an exploratory visualization, not by itself a provenance classifier.
@@ -73,6 +77,13 @@ The workflow writes PCA results under `results/pca/` and nearest-centroid
 provenance assignments plus reference leave-one-out validation under
 `results/provenance/`. Treat the centroid result as a transparent baseline, not
 the final forensic model.
+
+Gene and SNP screening is written under `results/markers/`. The module applies
+technical reliability filters, population-stratified locality holdouts,
+grouped gene permutation, and conditional SNP permutation before nominating a
+compact marker panel. See
+[Gene and SNP contribution ranking](docs/marker_selection.md) for the score,
+functions, exact input/output contract, and interpretation limits.
 
 ## Real public data
 
