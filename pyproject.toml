@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "plantorigins"
-version = "0.1.0"
-description = "Angiosperms353 population SNP and provenance demo workflow"
+version = "0.2.0"
+description = "Angiosperms353 population SNP, marker ranking, and provenance workflow"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -27,4 +27,3 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-

@@ -1,0 +1,191 @@
+# Gene and SNP contribution ranking
+
+PlantOrigins now includes an explicit marker-selection layer between joint SNP
+calling and downstream provenance-assignment model development.
+
+This first implementation answers a practical question:
+
+> Among technically reliable Angiosperms353 SNPs, which genes and individual
+> SNPs repeatedly contribute to discrimination among the supplied source
+> populations when entire localities are held out?
+
+It does **not** turn PCA clusters into diagnostic markers, and it does not
+report a forensic likelihood ratio. The combined score is a transparent,
+configurable engineering rank used to nominate markers for independent
+validation and assay design.
+
+## Workflow
+
+```text
+joint VCF
+  -> PLINK technical QC and LD pruning
+  -> additive genotype matrix + PVAR annotations
+  -> technical reliability filter
+  -> population-stratified, locality-held-out folds
+  -> grouped gene permutation
+  -> training-fold frequency pre-screen within retained genes
+  -> SNP permutation
+  -> stability aggregation
+  -> compact candidate panel
+```
+
+### 1. Technical reliability
+
+The Python layer calculates, for every candidate SNP:
+
+- call rate;
+- global minor allele frequency;
+- observed heterozygosity;
+- a descriptive 0-1 technical score.
+
+SNPs failing the configured call-rate, MAF, or heterozygosity thresholds are
+reported in `variant_qc.tsv` but are not passed to supervised ranking. These
+checks complement, rather than replace, the read-level MAPQ, base-quality,
+depth, allele-depth, paralog, and ploidy checks that belong in the VCF workflow.
+
+### 2. Geographic cross-validation
+
+Reference samples are split with `StratifiedGroupKFold`. The population label
+is stratified while every value in `group_column`—normally a collection
+locality—is kept entirely in either training or validation for a given fold.
+The same locality cannot appear in both.
+
+Every population therefore needs at least two distinct localities for the
+default grouped analysis. If that sampling design is unavailable, the CLI can
+run sample-stratified exploratory folds with `--group-column none`, but the
+result should not be described as geographic validation.
+
+### 3. Gene contribution
+
+A class-balanced multinomial logistic-regression baseline is fit in each fold.
+All SNPs in one gene are then permuted together in the validation samples using
+one shared row permutation. This preserves within-gene linkage while breaking
+the relationship between that gene and the population label.
+
+For gene \(g\):
+
+\[
+\Delta BA_g = BA_{\mathrm{baseline}} - BA_{\mathrm{permute}(g)}
+\]
+
+where \(BA\) is balanced accuracy. A positive value means prediction became
+worse when that gene's information was disrupted. Genes are retained only when
+their mean contribution and fold-selection frequency pass the configured
+thresholds. The workflow does not force a panel if no gene is stable.
+
+### 4. SNP credit within retained genes
+
+Within genes retained in a fold, SNPs are first ordered using population
+allele-frequency contrast calculated from that fold's training samples:
+
+\[
+C_v = \max_p(f_{v,p}) - \min_p(f_{v,p})
+\]
+
+Only the configured number of candidates per gene proceeds to permutation,
+which bounds runtime on large VCFs. Each candidate SNP then receives its own
+balanced-accuracy drop:
+
+\[
+\Delta BA_v = BA_{\mathrm{baseline}} - BA_{\mathrm{permute}(v)}
+\]
+
+The final table retains fold coverage, positive-contribution frequency,
+technical metrics, the parent-gene contribution, and frequency contrast.
+
+### 5. Combined candidate score
+
+Each raw contribution is converted to a within-run percentile component. The
+default marker rank is:
+
+\[
+S_v =
+0.35R(\Delta BA_g) +
+0.35R(\Delta BA_v) +
+0.20R(C_v) +
+0.10T_v
+\]
+
+where \(R\) is a percentile rank and \(T_v\) is the descriptive technical
+score. The weights are explicit in `MarkerSelectionConfig`; they are not claimed
+to be universal biological constants. A final diagnostic assay still requires
+an independent validation set, assay-conversion checks, and an inconclusive
+decision threshold.
+
+## Command-line use
+
+The production workflow creates the required additive matrix automatically:
+
+```bash
+snakemake -s workflow/Snakefile --cores 8 \
+  results/markers/selected_markers.tsv
+```
+
+The equivalent standalone command is:
+
+```bash
+plantorigins rank-markers \
+  --genotypes work/markers/candidates.raw \
+  --variants work/plink/qc.pvar \
+  --samples config/samples.tsv \
+  --output-dir results/markers \
+  --population-column population \
+  --group-column locality \
+  --folds 2 \
+  --permutation-repeats 3
+```
+
+Use more permutation repeats for a final analysis after the workflow and
+runtime have been verified.
+
+## Input contract
+
+| Input | Required fields | Meaning |
+|---|---|---|
+| PLINK `.raw` | `IID` or `#IID`, followed by dosage columns | Samples by biallelic SNP dosage; generated by `plink2 --export A` |
+| PLINK `.pvar` | `#CHROM`, `POS`, `ID`, `REF`, `ALT` | Variant metadata; `#CHROM` is treated as the Angiosperms353 gene/locus because the common reference uses gene-named contigs |
+| `samples.tsv` | `sample_id`, `population`, `role`, and normally `locality` | Only `role=reference` samples are used for marker ranking; unknowns are reserved for later assignment |
+
+The population column should represent the level to be predicted—for example,
+source region—not merely species. `locality` should identify a more granular
+collection unit that can be held out.
+
+## Output contract
+
+| Output | Main columns | Use |
+|---|---|---|
+| `variant_qc.tsv` | variant, gene, call rate, MAF, heterozygosity, pass/fail reason | Audit the technical candidate set |
+| `fold_assignments.tsv` | sample, fold, population, held-out group | Confirm that localities do not leak across folds |
+| `gene_scores.tsv` | mean/median contribution, variation, positive and selection frequencies, selected flag | Rank Angiosperms353 genes |
+| `snp_scores.tsv` | gene and SNP contributions, frequency contrast, QC components, combined score | Inspect every SNP that reached conditional evaluation |
+| `selected_markers.tsv` | panel rank plus the complete SNP score record | Candidate diagnostic panel for independent validation or assay conversion |
+| `summary.json` | sample/variant counts, effective folds, settings, warnings | Machine-readable run provenance |
+
+## Public Python functions
+
+| Function | Inputs | Returns |
+|---|---|---|
+| `load_plink_additive_matrix` | PLINK `.raw` path | Samples-by-SNP numeric DataFrame |
+| `load_pvar` | PVAR path | Variant annotation DataFrame with `gene=#CHROM` |
+| `align_variant_annotations` | genotype matrix, PVAR table | Exact-ID genotype matrix and aligned annotations |
+| `compute_variant_qc` | reference genotypes, annotations, config | Auditable per-SNP technical table |
+| `make_selection_folds` | reference metadata, config | fold indices, sample-to-fold table, effective fold count |
+| `select_markers` | genotype DataFrame, metadata DataFrame, annotations, config | `MarkerSelectionResult` containing all tables and summary |
+| `write_marker_selection_outputs` | result, output directory | Stable TSV/JSON files |
+| `run_marker_selection_from_files` | `.raw`, `.pvar`, samples, output paths, config | Loaded, ranked, and written result |
+
+## Interpretation and current limits
+
+- Marker selection and cross-validated contribution are performed on the same
+  reference collection. They are useful for nomination and stability analysis,
+  not an independent estimate of final deployment accuracy.
+- A final assignment model should use nested geographic cross-validation or a
+  genuinely external sample set, with marker selection repeated only inside
+  each training partition.
+- The current implementation ranks biallelic SNPs. Read-backed
+  microhaplotypes require a separate phasing/block-construction step and are
+  intentionally not inferred from unphased genotype dosages.
+- Highly correlated genes or SNPs can share importance; a low permutation score
+  does not prove biological irrelevance.
+- Population structure can still reflect batch, relatedness, ploidy, mapping
+  reference, or uneven missingness. Those checks remain mandatory.

@@ -25,6 +25,12 @@ rule all:
         "results/provenance/assignments.tsv",
         "results/provenance/leave_one_out.tsv",
         "results/variants/filtered.snps.vcf.gz",
+        "results/markers/variant_qc.tsv",
+        "results/markers/fold_assignments.tsv",
+        "results/markers/gene_scores.tsv",
+        "results/markers/snp_scores.tsv",
+        "results/markers/selected_markers.tsv",
+        "results/markers/summary.json",
 
 
 rule validate_samples:
@@ -223,6 +229,82 @@ rule ld_prune:
         plink2 --pfile work/plink/qc --allow-extra-chr \
           --indep-pairwise {params.window} {params.step} {params.r2} \
           --out work/plink/prune
+        """
+
+
+rule export_marker_genotypes:
+    input:
+        pgen=rules.plink_qc.output.pgen,
+        pvar=rules.plink_qc.output.pvar,
+        psam=rules.plink_qc.output.psam,
+        variants="work/plink/prune.prune.in",
+    output:
+        raw="work/markers/candidates.raw",
+    shell:
+        """
+        mkdir -p work/markers
+        plink2 --pfile work/plink/qc --allow-extra-chr \
+          --extract {input.variants} --export A \
+          --out work/markers/candidates
+        """
+
+
+rule rank_markers:
+    input:
+        genotypes=rules.export_marker_genotypes.output.raw,
+        variants=rules.plink_qc.output.pvar,
+        samples=config["samples"],
+    output:
+        variant_qc="results/markers/variant_qc.tsv",
+        folds="results/markers/fold_assignments.tsv",
+        genes="results/markers/gene_scores.tsv",
+        snps="results/markers/snp_scores.tsv",
+        selected="results/markers/selected_markers.tsv",
+        summary="results/markers/summary.json",
+    params:
+        population=config["marker_selection"]["population_column"],
+        group=config["marker_selection"]["group_column"],
+        folds=int(config["marker_selection"]["folds"]),
+        repeats=int(config["marker_selection"]["permutation_repeats"]),
+        seed=int(config["marker_selection"]["seed"]),
+        call_rate=float(config["marker_selection"]["min_call_rate"]),
+        maf=float(config["marker_selection"]["min_maf"]),
+        heterozygosity=float(
+            config["marker_selection"]["max_heterozygosity"]
+        ),
+        top_genes=int(config["marker_selection"]["top_genes"]),
+        candidates=int(
+            config["marker_selection"]["snp_candidates_per_gene"]
+        ),
+        top_snps=int(config["marker_selection"]["top_snps_per_gene"]),
+        max_markers=int(config["marker_selection"]["max_markers"]),
+        gene_frequency=float(
+            config["marker_selection"]["min_gene_selection_frequency"]
+        ),
+        snp_frequency=float(
+            config["marker_selection"]["min_snp_evaluation_frequency"]
+        ),
+    shell:
+        """
+        plantorigins rank-markers \
+          --genotypes {input.genotypes} \
+          --variants {input.variants} \
+          --samples {input.samples} \
+          --output-dir results/markers \
+          --population-column {params.population} \
+          --group-column {params.group} \
+          --folds {params.folds} \
+          --permutation-repeats {params.repeats} \
+          --seed {params.seed} \
+          --min-call-rate {params.call_rate} \
+          --min-maf {params.maf} \
+          --max-heterozygosity {params.heterozygosity} \
+          --top-genes {params.top_genes} \
+          --snp-candidates-per-gene {params.candidates} \
+          --top-snps-per-gene {params.top_snps} \
+          --max-markers {params.max_markers} \
+          --min-gene-selection-frequency {params.gene_frequency} \
+          --min-snp-evaluation-frequency {params.snp_frequency}
         """
 
 

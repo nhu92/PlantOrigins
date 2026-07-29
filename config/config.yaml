@@ -19,3 +19,18 @@ plink:
   ld_r2: 0.20
   pca_components: 10
 
+marker_selection:
+  population_column: population
+  group_column: locality
+  folds: 2
+  permutation_repeats: 3
+  seed: 353
+  min_call_rate: 0.90
+  min_maf: 0.05
+  max_heterozygosity: 0.80
+  top_genes: 30
+  snp_candidates_per_gene: 25
+  top_snps_per_gene: 3
+  max_markers: 96
+  min_gene_selection_frequency: 0.50
+  min_snp_evaluation_frequency: 0.50
